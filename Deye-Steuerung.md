@@ -85,6 +85,20 @@ Nebeneffekt: es entsteht **keine Warteschlange**. Wenn du den Schieber bewegst u
 > [!IMPORTANT]
 > Diese Task darf erst gestartet werden, **nachdem** die Zweidrahtleitung läuft — sie braucht deren Zugriffssperre. War die Reihenfolge falsch, stürzte das Gerät beim Start ab.
 
+## Ein Zwang ist nur geborgt
+
+Ein erzwungener Modus lebt **im Wechselrichter**, nicht im Display. Das Display schickt einmal ein paar Register und hat danach keine Macht mehr darüber. Daraus folgen drei Dinge, die absichtlich so eingebaut sind:
+
+**Ein Neustart hebt den Zwang auf.** Früher lebte der Modus nur im Arbeitsspeicher: nach einem Update stand auf dem Bildschirm „Normal", während der Deye unbeeindruckt weiter mit 5 kW aus dem Netz lud. Der Modus wird deshalb im NVS mitgeschrieben — aber beim Start nicht *wiederhergestellt*, sondern **abgeräumt**: findet die Firmware beim Hochlaufen einen gespeicherten Zwangsmodus, schreibt sie ungefähr zehn Sekunden später aktiv „Normal" in den Wechselrichter und protokolliert das (`stored mode '…' survived the restart … undoing it`). Die zehn Sekunden sind Absicht — so lange braucht die Zweidrahtleitung, bis sie sauber läuft.
+
+Der gespeicherte Modus wird dabei erst **gelöscht, wenn der Wechselrichter „Normal" bestätigt hat.** Vorher zu löschen würde genau das Wissen wegwerfen, auf das es ankommt — dass der Deye noch im Zwang steht —, sobald der Schreibvorgang scheitert. Bleibt er stehen, wird es alle zehn Sekunden erneut versucht, höchstens sechs Mal; danach bleibt der Eintrag liegen und der nächste Start ist die nächste Gelegenheit, statt endlos auf einen toten Bus zu schreiben.
+
+Damit ist die Regel einfach: **nach einem Stromausfall, einem Absturz oder einem Update ist der Akku wieder im Normalbetrieb.** Ein Zwang, den niemand mehr beaufsichtigt, ist genau das, was man nach einem unerwarteten Neustart nicht will.
+
+**Ein Zwang läuft nach zwei Stunden ab.** Danach fällt die Firmware selbst auf Normal zurück (`DEYE_FORCE_MAX_S`). Auf `/deye` steht unter `ctrl.left` die restliche Zeit in Sekunden.
+
+**Die Schreibbefehle werden nachgelesen.** Die entscheidenden Register (142/143 bei Normal und Entladen, 127/128 beim Laden) werden nach dem Schreiben zurückgelesen und verglichen. Vorher wurden alle Rückgabewerte verworfen — ein Modus, dessen Schreibvorgänge stillschweigend scheiterten, sah auf dem Bildschirm genauso aus wie einer, der funktionierte. Im Log steht jetzt `reg143 = 5000 verified` oder eben `inverter reports 20000 -- NOT applied`, und `/api/deye/live` liefert unter `ctrl` mit, wie viele Register geprüft wurden und wie viele davon nicht stimmten. Die zwölf Zeitfenster-Register (166–177) werden nur geschrieben, nicht nachgelesen: bei 9600 Baud kostet jeder Nachleser dem Deye-Poll eine Lücke, und ein Fehler zeigt sich dort schon am Rückgabewert.
+
 ## Der SLS-Schutz
 
 ### Das Problem
@@ -102,6 +116,8 @@ maximaler Export  =  Ampere  ×  3 Phasen  ×  230 Volt  ×  0,9
 ```
 
 Der Faktor 0,9 ist ein Sicherheitsabstand: es wird bei 90 Prozent der theoretischen Grenze eingegriffen, nicht erst bei 100.
+
+Gerechnet wird dabei mit dem **Regelwert** des Netzzählers, samt seiner 12-Sekunden-Frischegrenze — nicht mit der Zahl, die auf dem Bildschirm steht. Die kann ein Ersatzwert sein und hat keine eigene Altersgrenze; ein Schutz, der auf einen toten Messwert hin eingreift (oder gerade nicht eingreift), ist keiner. Ist der Netzwert nicht frisch, greift der Schutz nicht ein — und die Zähler-Emulation hört in dieser Lage ohnehin auf zu antworten, sodass der Deye auf seinen eigenen Wandler zurückfällt.
 
 | Hauptschalter | Grenze |
 | --- | --- |
@@ -125,6 +141,93 @@ I modbus_tcp: SLS guard: export 19100 W OK -- restore → 20000 W
 
 > [!WARNING]
 > Das ist **Software**. Sie greift nur, wenn ein Messwert vorliegt, und sie hat womöglich Fehler. Sie ist eine Bequemlichkeit und ausdrücklich **kein Ersatz** für die Schutzeinrichtungen der Anlage. Die richtige Absicherung deines Hausanschlusses ist Sache der Elektroinstallation.
+
+## Was der Wechselrichter selbst misst
+
+Der RTU-Master liest neben Ladezustand und Akkuleistung, die das Energiemodell braucht, im selben 2-Sekunden-Takt vier weitere Registerblöcke und legt sie fertig skaliert ab. Der Tab „Zähler & Deye" auf `http://<ip-des-geräts>/deye` zeigt sie unter **„Was der Deye daraus macht"**: oben drei Kacheln — **WR-Ausgang**, **Batterie** und **[Wirkungsgrad](#wirkungsgrad)** —, darunter der Vergleich mit dem gesendeten Zählerwert und die Werte je Phase. `GET /api/deye/live` liefert dasselbe als JSON.
+
+| Block | Register | Inhalt |
+| --- | --- | --- |
+| Batterie | 586…592 | Temperatur, Spannung, Ladezustand, Leistung, Strom |
+| Netz | 598…625 | Spannung je Phase, interne Messung, **externer Wandlereingang (CT)**, Bilanz, Frequenz |
+| Ausgang | 627…655 | Wechselrichterausgang und Last je Phase, Backup-/UPS-Ausgang |
+| PV | 672…683 | Leistung, Spannung und Strom der vier MPPT-Eingänge |
+
+Zusammen rund 76 Register, etwa 230 ms des 2-Sekunden-Takts. Zwischen den Blöcken prüft der Bustask, ob eine Register-Probe, die [Modbus-Bridge](Modbus-Bridge) oder der Selbsttest wartet, und bricht dann ab — deren Antwortzeit bleibt unverändert. Antwortet ein Block fünfmal hintereinander nicht, wird er nur noch alle 30 Sekunden gefragt: an einem Modell mit anderer Registerkarte würde er sonst dauerhaft drei Lesezeitüberschreitungen pro Runde auf dem Bus verbrennen, der den Regelpfad trägt.
+
+**Der interessante Wert ist der CT-Eingang.** Das ist derjenige, den die [Eastron-Emulation](Modbus-RTU) füttert und auf den der Wechselrichter regelt. Die Seite stellt ihn direkt neben den gesendeten Wert:
+
+```text
+An den Deye gesendet: 17 W  →  vom Deye am CT gemessen: 3 W   (Differenz -14 W)
+```
+
+Damit lässt sich in einem Blick prüfen, ob eine Phasenmanipulation überhaupt ankommt. Weicht dauerhaft etwas anderes an als gesendet, stimmen Vorzeichen oder Phasenzuordnung nicht.
+
+### Vorzeichen
+
+Überall gilt: **positiv heißt, die Leistung fließt in den Wechselrichter hinein.**
+
+| | positiv | negativ |
+| --- | --- | --- |
+| Batterie | entlädt (aus dem Akku in den Wechselrichter) | lädt |
+| AC-Ausgang | zieht AC-seitig (lädt den Akku) | speist ein (Haus/Netz) |
+| Netz (CT, intern, gesamt) | Netzbezug | Einspeisung |
+
+> [!NOTE]
+> Der Wechselrichter meldet seine Ausgangsleistung (Register 633…636) **entgegengesetzt** zu seinem eigenen Akkuregister: beim Laden stehen dort −2803 W, obwohl er AC-seitig zieht. Die Firmware dreht das Vorzeichen einmal beim Auslesen, damit für alle Werte dieselbe Regel gilt. Die Last- und UPS-Register (640…655) bleiben roh — hängt nichts am Backup-Port, spiegeln sie den AC-Fluss und liegen dadurch gegenläufig zum Ausgang.
+
+## Wirkungsgrad
+
+Wie viel von dem, was aus dem Akku kommt, kommt am AC-Ausgang wirklich an? Und wie viel vom Netzstrom landet beim Laden tatsächlich im Akku? Das zeigt die Kachel **Wirkungsgrad** im Tab „Zähler & Deye".
+
+| Zeile | Bedeutung |
+| --- | --- |
+| große Zahl | der aktuelle Wert, darunter die Richtung: `Batt→AC` beim Entladen, `Batt+PV→AC` wenn die Sonne mitspeist, `AC→Batt` beim Laden |
+| Entladen Ø | Energie aus dem Akku (plus PV) → Energie am AC-Ausgang, in kWh, und wie lange schon gezählt wird |
+| Laden Ø | Energie AC-seitig hinein → Energie im Akku |
+| Langzeit Ø | beide Richtungen über die ganze Betriebszeit; am Rechner zusätzlich die kWh und das Startdatum |
+
+Gerechnet wird mit dem, was der Deye selbst misst — Akkuleistung (Register 590), PV-Leistung (672…675) und AC-Ausgang (636):
+
+```text
+Entladen:  Wirkungsgrad = AC-Ausgang / (Akku + PV)
+Laden:     Wirkungsgrad = (Akku − PV) / AC-Eingang        (jeweils als Betrag)
+```
+
+**Warum PV mitzählt:** scheint die Sonne, speisen Akku und Module den Wechselrichter gemeinsam. Nur die Summe steht seinem AC-Ausgang gegenüber. Nachts ist es reiner Akku. Läuft der Akku, während der Wechselrichter nichts abgibt (er versorgt nur sich selbst), zählt das als Verlust beim Entladen — genau das ist die Frage „was kommt aus dem Akku, und was davon kommt an". Laden nur aus PV (Gleichstrom zu Gleichstrom) ist keine Umwandlung durch den Wechselrichter und wird nicht gezählt.
+
+**Gezählt wird nur bei ruhiger Leistung.** Ändert sich die Leistung, hinkt das Akkuregister dem AC-Register mehrere Sekunden hinterher. Gesehen wurden −8229 W am Akku neben 841 W am AC-Ausgang, drei Runden lang — rechnerisch 978 %. Eine Runde zählt deshalb nur, wenn
+
+* beide Seiten höchstens 150 W (oder 5 %) von der vorigen Runde abweichen, **und**
+* nicht mehr herauskommt als hineingeht (plus 2 % Messtoleranz).
+
+Die erste Bedingung allein ließe ein eingefrorenes, unstimmiges Wertepaar durch; die zweite allein würde nur die zu hohen Werte wegschneiden und den Schnitt nach unten ziehen. Unter 50 W steht in der Kachel `–`: dort ist der Wert nur Rauschen.
+
+**Wann was zurückgesetzt wird:**
+
+| Ereignis | Entladen Ø | Laden Ø | Langzeit |
+| --- | --- | --- | --- |
+| Knopf „Wirkungsgrad zurücksetzen" oder `POST /api/deye/eff/reset` | ja | ja | nein |
+| Akku 60 Minuten ununterbrochen auf 100 % | ja, einmal pro Vollphase; dahinter steht dann „seit voll" | nein | nein |
+| Neustart oder Update | ja | ja | nein |
+
+Der Rücksetzer bei vollem Akku sorgt dafür, dass „Entladen Ø" immer die Entladung seit der letzten Vollladung beschreibt. Fällt der Ladezustand zwischendurch unter 100 %, beginnt die Stunde von vorn.
+
+**Der Langzeitwert** liegt im NVS (Namensraum `modbus`, Schlüssel `deye_eff`). Er wird höchstens alle 15 Minuten geschrieben und zusätzlich bei jedem geordneten Neustart — auch vor einem Update. Ein Stromausfall kostet also höchstens die letzten 15 Minuten. Einen Weg zum Zurücksetzen gibt es absichtlich nicht.
+
+Gemessen an diesem Gerät: rund **94,5 % beim Laden** mit 17 kW, **93–94 % beim Entladen** mit 2 kW.
+
+In `GET /api/deye/live` steht das alles unter `eff`:
+
+| Feld | Bedeutung |
+| --- | --- |
+| `ok` | `1`, wenn die letzte Runde gezählt wurde — nur dann ist ein Momentanwert sinnvoll |
+| `dis_dc`, `dis_ac` | Entladen: Wh hinein (Akku + PV) und Wh am AC-Ausgang |
+| `chg_ac`, `chg_dc` | Laden: Wh AC-seitig hinein und Wh im Akku |
+| `dis_since`, `since` | Sekunden, seit Entladen bzw. Laden gezählt wird |
+| `dis_full` | `1`, wenn die Entlade-Statistik zuletzt durch einen vollen Akku neu begonnen hat |
+| `full` | Sekunden, die der Akku gerade ununterbrochen auf 100 % steht (`0` = nicht voll) |
+| `lt` | Langzeitwerte: `dis_dc`, `dis_ac`, `chg_ac`, `chg_dc` in Wh, `start` als Unix-Zeit (`0`, solange die Uhr beim ersten Zählen noch nicht stand) |
 
 ## Register selbst untersuchen
 

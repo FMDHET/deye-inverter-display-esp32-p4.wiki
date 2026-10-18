@@ -2,22 +2,60 @@
 
 ## Wo man zuerst hinschaut
 
-Bevor man rät, holt man sich Informationen. Es gibt fünf Quellen:
+Bevor man rät, holt man sich Informationen. Es gibt sechs Quellen:
 
 | Quelle | Was man sieht |
 | --- | --- |
-| **Serieller Monitor** | `pio device monitor -e guition-p4` — alle Meldungen der Firmware mit Zeitstempel. Bei Abstürzen wird sogar die Fehlerstelle im Code aufgelöst. |
-| **`GET /ota`** | Version, Build-Nummer, welcher Speicherabschnitt läuft, Laufzeit |
+| **Serieller Monitor** | `idf.py -p <port> monitor --timestamps` — alle Meldungen der Firmware mit Zeitstempel. Bei Abstürzen wird sogar die Fehlerstelle im Code aufgelöst. |
+| **`GET /log`** | dasselbe Log, aber **ohne Kabel**: die letzten 48 kB Meldungen aus einem Ringpuffer im PSRAM. `?tail=2000` für nur das Ende, `?clear=1` zum Leeren danach. Überlebt keinen Neustart — dafür ist der Coredump da. |
+| **`GET /coredump`** | der letzte Absturz als Abbild für `espcoredump.py`. `GET /ota` nennt vorher schon Task, Programmzähler und Grund im Klartext. |
+| **`GET /ota`** | Version, Build-Nummer, welcher Speicherabschnitt läuft, Laufzeit, **Grund des letzten Neustarts**, freier Speicher |
 | **`GET /api/live`** | alle Messwerte, MQTT- und Uhr-Zustand |
 | **`GET /api/devices`** | pro Gerät: antwortet es, und mit welchen Werten |
+| **`GET /api/deye/live`** | was der Wechselrichter über sich selbst meldet, und welche Registerblöcke gerade antworten (`blocks`) |
 | **Kopfzeilen der Menüs** | jeder Reiter zeigt oben laufende Zähler — oft steht die Antwort schon dort |
+| **Die Zeile unten am Hauptbildschirm** | erscheint nur, wenn etwas nicht stimmt — und sagt dann, was |
 
-Ein Tipp zur Laufzeit: tippe auf die Uhr. Steht dort nur eine kurze Zeit, hat das Gerät sich neu gestartet — dann lohnt der Blick in den seriellen Monitor mehr als jede weitere Vermutung.
+Die zwei neuen Quellen sind der Grund, warum man an ein Gerät an der Wand überhaupt herankommt:
+
+```bash
+curl -s http://<ip>/log?tail=3000          # was ist gerade passiert
+curl -s http://<ip>/ota | jq .coredump     # was war beim letzten Absturz
+```
+
+Wer nicht jedes Mal überlegen will, welche Zahl wo steht und ab wann sie schlecht ist, nimmt den Sammelblick:
+
+```bash
+python3 scripts/health.py                  # alles Wichtige in acht Zeilen
+python3 scripts/health.py --log 40         # dazu das Ende des Logs
+```
+
+Er fragt alle vier Endpunkte ab, sagt „alles unauffällig" oder listet auf, was auffällt (Absturz, Coredump, knapper DMA-Speicher, stummer Zähler, fehlende Geräte, aktive Phasenmanipulation), und liefert einen Rückgabewert ≠ 0, wenn etwas ansteht — damit taugt er auch für einen Cronjob.
+
+### Die Hinweiszeile auf dem Hauptbildschirm
+
+Sie ist versteckt, solange alles stimmt. Was sie zeigen kann, von dringend nach harmlos:
+
+| Zeile | Was los ist |
+| --- | --- |
+| „Deye fragt den Zähler seit *n* min nicht mehr — Gerät stromlos machen" | Der Slave-Bus ist taub. Genau der Fall vom 8. September: der Empfänger hing auf 0, und **nur ein Kaltstart** half — Warmstarts nicht. |
+| „Kein Netzmesswert seit *n* s — der Deye regelt mit seinem eigenen Wandler" | Die Überbrückung ist abgelaufen, die Emulation schweigt absichtlich. Ursache beim Netzzähler suchen, nicht am Display. |
+| „Phasenmanipulation aktiv (noch *n* min)" | Kein Fehler, sondern eine Erinnerung: der Deye bekommt gerade verbogene Werte. |
+| „*n* von *m* Geräten antworten nicht — Werte unvollständig" | Ein Gerät schweigt. Die angezeigten Summen fehlt sein Beitrag; wo gar nichts bekannt ist, steht „--" statt einer Zahl. |
+
+Ein Tipp zur Laufzeit: tippe auf die Uhr. Steht dort nur eine kurze Zeit, hat das Gerät sich neu gestartet. Dann sagt das Feld `reset` in `GET /ota`, **warum** — an einem Gerät an der Wand gibt es keine serielle Konsole, und ohne diese Auskunft bleibt nur Raten:
+
+```bash
+curl -s http://<ip>/ota
+# ... "reset":"PANIC","heap":29542723,"heap_min":29538820
+```
+
+`SW` ist unser eigener Neustart nach einem Update und harmlos, ebenso `POWERON`, `EXT` und `USB`. `PANIC`, `TASK_WDT`, `INT_WDT` und `BROWNOUT` sind Befunde — die Bedeutung steht unter [OTA und Recovery](OTA-und-Recovery#was-schiefgehen-kann). Wer den Grund kennt, weiß auch, wo sich der Blick in den seriellen Monitor lohnt.
 
 ## Bildschirm
 
 **Bild bleibt schwarz, das Gerät läuft aber.**
-Wahrscheinlich der Standby: nach einer eingestellten Zeit ohne Berührung geht die Beleuchtung aus. Einmal antippen. Sonst prüfen, ob die Helligkeit auf 0 % steht.
+Wahrscheinlich der Standby: nach einer eingestellten Zeit ohne Berührung geht die Beleuchtung aus. Einmal antippen — dieser erste Tipp weckt nur auf und löst nichts aus, also ruhig irgendwo auf den Bildschirm. Sonst prüfen, ob die Helligkeit ganz unten steht (unter 5 % geht sie nicht mehr). Am Serial-Log ist der Standby mitzulesen: `ui_flow: standby: display off after 120 s` beim Einschlafen, `... woken by touch` beim Aufwecken.
 
 **Bild verzerrt, gestreift oder verschoben.**
 Die Zeitwerte für die Bildschirmansteuerung passen nicht zum Panel. Sie stehen in `main/board_jc4880p443c.h` und sind für dieses Modul erprobt — bei einer anderen Panel-Revision können sie abweichen. Selbst herumprobieren ist hier mühsam; besser die Werte aus einer bekannten funktionierenden Quelle übernehmen.
@@ -77,20 +115,57 @@ Das ist kein Fehler, sondern Absicht: die Quelle ist weg (Gerät aus, entfernt o
 Ein langsam mitwachsender Zähler ist auf so einer Leitung völlig normal — elektrische Störungen gibt es immer, und eine kaputte Nachricht wird einfach weggeworfen. Wächst er aber ähnlich schnell wie der Zähler der erfolgreichen Abfragen, stimmt etwas mit Abschlusswiderständen, Masse, Baudrate oder Leitungsführung nicht.
 
 **Der Deye meldet „Zähler verloren".**
-Unser gefälschter Zähler antwortet nicht. Prüfen: ist der Bus eingeschaltet, steht er auf *Slave*, und stimmt die Slave-ID? Der Slave-Zähler im Menükopf muss steigen — wenn nicht, kommen die Fragen des Deye nicht bei uns an.
+Unser gefälschter Zähler antwortet nicht. Prüfen: ist der Bus eingeschaltet, steht er auf *Slave*, und stimmt die Slave-ID? Der Slave-Zähler im Menükopf muss steigen — wenn nicht, kommen die Fragen des Deye nicht bei uns an. Auf `/deye` heißt derselbe Zähler „Anfragen vom Deye"; im Normalbetrieb zählt er mehrmals pro Sekunde.
+
+**Der Zähler bleibt bei 0, obwohl Verdrahtung und Einstellungen stimmen — und ein Neustart hilft nicht.**
+Dann das Display einmal **komplett stromlos** machen (Stecker ziehen, nicht nur neu starten). Das ist einmal genau so passiert: nach einer minutenlangen Boot-Schleife (fehlgeschlagenes Firmware-Experiment) blieb der Empfänger des Slave-Transceivers dauerhaft auf 0 hängen — die Leitung zeigte keine einzige Flanke mehr, auch nicht, als die Firmware ihre Pins komplett freigab. Rund 40 Warmstarts (Reset-Taste, Neustart nach Update) änderten daran nichts; Strom weg, Strom dran, und der Deye fragte sofort wieder. Der Master-Bus auf dem zweiten Transceiver lief die ganze Zeit — dass sich Register lesen lassen, sagt also nichts über den Zähler-Bus aus.
 
 **Der Deye regelt nicht auf den eingestellten Sollwert.**
-Sehr wahrscheinlich meldet die Emulation gerade 0 Watt, weil **kein frischer Netzmesswert** vorliegt. Mögliche Ursachen: kein Gerät mit der Rolle `Netz-Zaehler` eingerichtet, dieses Gerät antwortet nicht, oder die Geräteliste wurde eben gespeichert (dann gilt der Wert bis zum ersten Lesen absichtlich als ungültig).
+Sehr wahrscheinlich meldet die Emulation gerade 0 Watt, weil **kein frischer Netzmesswert** vorliegt. Mögliche Ursachen: kein Gerät mit der Rolle `Netz-Zaehler` eingerichtet, dieses Gerät antwortet nicht, oder die Geräteliste wurde eben gespeichert (dann gilt der Wert bis zum ersten Lesen absichtlich als ungültig). Fehlt die Rolle ganz, steht es beim Start im Log: `no device has role 'Netz-Zaehler' -- no grid value for the meter emulation`.
 
 Das ist **kein Fehler, sondern die eingebaute Sicherung.** Warum, steht gleich unten.
+
+**Der Deye meldet Alarm, und unser Zähler antwortet nicht mehr.**
+Wenn der Netzmesswert länger als die eingestellte Überbrückung (Voreinstellung 60 s) fehlt, **verstummt die Emulation absichtlich**. Der Deye geht dann in Betriebszustand 3 (Alarm, Register 500) und regelt mit seinem eigenen Stromwandler weiter — eine echte Messung ist besser als unser „0 Watt", denn dabei driftet er blind (gemessen: 1,3 kW Akkuleistung in einer Minute, ohne dass ihm jemand etwas gesagt hätte).
+
+Auf `/deye` steht im Zähler-Tab, in welchem Zustand die Emulation ist: *frisch*, *Überbrückung* oder *stumm*. Im Log:
+
+```text
+W mb_rtu: grid reading STALE -> meter reports 0 W (bridge; Deye holds)
+W mb_rtu: grid reading stale for >60 s -- meter emulation going SILENT so the Deye falls back to its own CT
+W mb_rtu: grid reading fresh again -> meter reports real grid power
+```
+
+Zu tun ist dabei nichts am Wechselrichter: **der Alarm verschwindet von selbst**, sobald der Netzzähler zurück ist (gemessen: Register 500 sprang ohne Quittieren auf 2 zurück). Zu suchen ist die Ursache beim Netzzähler — Netzwerk, Gerät, Geräteliste. Wer das alte Verhalten will (unbegrenzt 0 Watt, Deye ohne Alarm), stellt die Überbrückung unter Mod RTU auf *unbegrenzt*.
+
+## Modbus-Brücke (Port 502)
+
+**Die Verbindung kommt gar nicht zustande.**
+Zwei verschiedene Fälle, die sich ähnlich anfühlen:
+
+* **Die Brücke ist aus** (Reiter „Mod RTU", Abschnitt TCP-Bridge). Dann lauscht niemand auf dem Port, und die Verbindung wird schon beim Aufbau abgelehnt. In diesem Fall bekommst du auch **keine** Fehlercodes wie `0x0A` zu sehen — dafür müsste die Brücke ja laufen.
+* **Das Verbindungslimit ist erreicht.** Die Verbindung geht kurz auf und wird sofort wieder geschlossen. Erlaubt sind zwei gleichzeitige Verbindungen; die Statuszeile zeigt es: `Clients 2/2` heißt voll.
+
+**Antwort kommt, aber mit Fehlercode `0x0A`.**
+„Weg nicht verfügbar" — es ist kein Bus zuständig. Der Reihe nach prüfen: Bus angehakt? Bus eingeschaltet? Bus auf **Master** gestellt (ein Slave-Bus wird nie gebrückt)? Passt die Unit-ID? Die Statuszeile listet die tatsächlich gebrückten Busse — bleibt keiner übrig, schreibt sie „kein Bus (Master noetig)". Steht dort dagegen ein Bus und du bekommst trotzdem `0x0A`, dann passt die **Unit-ID** nicht: sie landet nur dann automatisch auf dem Bus, wenn genau ein Bus gebrückt ist.
+
+**Antwort kommt, aber mit Fehlercode `0x0B`.**
+„Zielgerät antwortet nicht" — der Weg stand, aber es kam keine brauchbare Antwort zurück. Neben „gar nichts gehört" steckt darunter auch eine kaputte Prüfsumme, eine Antwort von der falschen Slave-ID oder ein Funktionscode, den die Brücke nicht zerlegen kann. Meist ist es dasselbe Problem wie ein offline stehender Master-Bus: Slave-ID, Baudrate, Verkabelung. Erst den [Selbsttest](Modbus-RTU#der-selbsttest) laufen lassen.
+
+**Alles antwortet, aber sehr langsam.**
+Normal sind ein paar Dutzend Millisekunden. Einige hundert sind es, wenn die Anfrage ausgerechnet dann eintrifft, während die regelmäßige Akku-Abfrage auf ihre Antwort wartet — das ist normal und geht vorbei. Dauerhaft länger wird es, wenn mehrere Programme gleichzeitig fragen: auf RS485 wird nacheinander gearbeitet, die Anfragen stehen also an. Abhilfe: seltener abfragen oder die Werte über [MQTT](MQTT-und-Home-Assistant) beziehen statt sie einzeln zu pollen.
 
 ## Deye-Steuerung
 
 **Der Modus wird gesetzt, der Wechselrichter reagiert nicht.**
 
-1. Läuft überhaupt ein Bus als **Master**? Ohne Master gibt es keinen Schreibweg.
-2. Mit dem [Register-Werkzeug](Web-Mirror#register-werkzeug-deye) nachsehen, ob in den Registern das steht, was dort stehen soll (`142/6` und `166/12`).
-3. Modell und Gerätesoftware prüfen. Die Adressen sind an einem SG04LP3 ermittelt und nicht offiziell dokumentiert.
+1. **Ins Log schauen** — die entscheidenden Register werden nach dem Schreiben zurückgelesen, die Antwort steht also da: `reg143 = 5000 verified` oder `reg143 = 5000: inverter reports 20000 -- NOT applied`. Kurzform in `/api/deye/live` unter `ctrl`: `checked` geprüfte Register, `failed` davon abweichend.
+2. Läuft überhaupt ein Bus als **Master**? Ohne Master gibt es keinen Schreibweg.
+3. Mit dem [Register-Werkzeug](Web-Mirror#register-werkzeug-deye) nachsehen, ob in den Registern das steht, was dort stehen soll (`142/6` und `166/12`).
+4. Modell und Gerätesoftware prüfen. Die Adressen sind an einem SG04LP3 ermittelt und nicht offiziell dokumentiert.
+
+**Nach einem Neustart steht der Akku wieder auf Normal.**
+Das ist Absicht. Ein Zwangsmodus lebt im Wechselrichter und überlebt unseren Neustart — das Display käme aber als „Normal" zurück, und dann lädt der Deye unbeaufsichtigt weiter. Die Firmware räumt deshalb auf: findet sie beim Start einen gespeicherten Zwang, schreibt sie ihn ungefähr zehn Sekunden später aktiv auf Normal zurück (`stored mode '…' survived the restart … undoing it`). Ebenso läuft ein Zwang nach zwei Stunden von selbst ab — Restzeit in `/api/deye/live` unter `ctrl.left`. Details: [Deye-Steuerung](Deye-Steuerung#ein-zwang-ist-nur-geborgt).
 
 **Die Zwangsladung lädt mit der falschen Leistung.**
 Der Wechselrichter reagiert nicht auf die Wattzahl in Register 126, sondern auf den Ladestrom in Ampere in Register 128. Umgerechnet wird mit `Ampere = Watt ÷ 50`, weil der Batteriestrang etwa 50 Volt hat. Bei einer anderen Batteriespannung stimmt dieser Faktor nicht — dann lädt es entsprechend zu schwach oder zu stark.
@@ -133,13 +208,48 @@ Die Konsequenz steckt heute an drei Stellen im Code:
 > [!WARNING]
 > Wenn du an `modbus_rtu.c` oder am Netzpfad in `modbus_tcp.c` arbeitest: **diese Kopplung muss bleiben.** Sie sieht wie eine unnötige Vorsichtsmaßnahme aus, ist aber der Unterschied zwischen einer nützlichen und einer gefährlichen Funktion.
 
+## Nach einem Absturz
+
+`GET /ota` sagt jetzt mehr als „PANIC" — so sah es bei einem absichtlich
+herbeigeführten Absturz im Webserver aus:
+
+```json
+"reset": "PANIC",
+"coredump": { "present": 1, "size": 42916, "task": "httpd",
+              "pc": "0x4000e092", "reason": "" }
+```
+
+Der Task-Name allein beantwortet oft schon die Frage „wer war es". `reason`
+bleibt bei einer echten Ausnahme (Speicherzugriffsfehler und Ähnliches) leer —
+gefüllt wird es bei `abort()` und fehlgeschlagenen Zusicherungen, also genau bei
+Fällen wie `assert failed: sdio_rx_get_buffer`, der [OTA-Absturz](OTA-und-Recovery)
+aus dem September. Für den vollen Stapelspeicher das Abbild holen und mit der
+Firmware auflösen, die damals lief (die Build-Nummer steht im Abbild):
+
+```bash
+curl -s http://<ip>/coredump -o coredump.bin
+python $IDF_PATH/components/espcoredump/espcoredump.py info_corefile     -t raw -c coredump.bin build/deye_display.elf
+curl -s "http://<ip>/coredump?erase=1"     # Platz für den nächsten
+```
+
+Am Gerät durchgespielt: Absturz → `Save core dump to flash` (der Dump läuft auf
+seinem eigenen Stack, 996 von 1880 Byte benutzt) → Neustart → `Found core dump
+42916 bytes in flash` → Download → GDB löst `main/ota.c:232` samt Registern auf.
+Das Abbild übersteht auch ein Neuflashen der Firmware; nur `?erase=1` räumt es
+weg. Ohne die passende `deye_display.elf` ist es nicht auflösbar — wer eine
+Absturzmeldung ernst nimmt, sichert das ELF zum Build. Die CI legt es zu jedem
+Bau als Artefakt ab.
+
+> [!NOTE]
+> Die Coredump-Partition ist **nach** allen anderen an die Tabelle angehängt, damit kein bestehendes Gerät sein NVS verliert. Eine neue Partitionstabelle kommt aber nur per USB aufs Gerät — ein Display, das ausschließlich über WLAN aktualisiert wurde, hat die Partition nicht und meldet `"coredump":{"present":0}`, auch nach einem Absturz. Einmal `idf.py -p <port> flash` über Kabel behebt das dauerhaft.
+
 ## Bauen und Flashen
 
 **`BUILD MISMATCH: firmware #146 but filesystem #145`**
-Programm und Dateisystem wurden getrennt geflasht und sind aus dem Takt. Lösung: beides in einem Befehl — `pio run -e guition-p4 -t upload -t flashfs`. Über WLAN: beide Dateien schreiben und neu starten.
+Programm und Dateisystem wurden getrennt geflasht und sind aus dem Takt. Lösung: beides in einem Befehl — `idf.py -p <port> flash`. Über WLAN: beide Dateien schreiben und neu starten.
 
 **`Filesystem build unavailable (asset image not flashed?)`**
-Der Dateisystem-Abschnitt ist leer oder unlesbar. Unkritisch, die Firmware läuft weiter. Mit `-t flashfs` beziehungsweise `POST /ota/fs` nachziehen.
+Der Dateisystem-Abschnitt ist leer oder unlesbar. Unkritisch, die Firmware läuft weiter. Mit `idf.py -p <port> flash` beziehungsweise `POST /ota/fs` nachziehen.
 
 **Das Firmware-Update wird abgelehnt.**
 

@@ -19,6 +19,7 @@ Jede Datei hat genau eine Aufgabe. Das macht es leicht, etwas zu finden, und sch
 | `ui_settings.c` | der Einstellungsbildschirm mit acht Reitern und Tastatur |
 | `modbus_tcp.c` | Geräte im Netzwerk abfragen, Energiemodell, SLS-Schutz |
 | `modbus_rtu.c` | die zwei Zweidrahtleitungen, gefälschter Zähler, Selbsttest |
+| `modbus_gw.c` | Modbus-Brücke: TCP-Server auf Port 502, reicht Anfragen an die RS485-Busse durch |
 | `deye_ctrl.c` | Akku-Betriebsarten schreiben |
 | `mqtt_fwd.c` | Werte veröffentlichen, Home Assistant einrichten |
 | `wifi_mgr.c` | WLAN-Verwaltung, mehrere Netze, Suche |
@@ -109,6 +110,7 @@ Alles läuft über `nvs_store.c`, damit es genau eine Stelle gibt, an der man na
 | MQTT, Uhr, VPN | je ein Datenblock |
 | Netz-Sollwert | Zahl |
 | Hauptschalter-Nennstrom | Zahl |
+| Langzeit-Wirkungsgrad des Deye (Energiesummen, Startdatum) | Datenblock, höchstens alle 15 min und vor jedem Neustart geschrieben |
 
 ### Wie man Datenblöcke erweitert, ohne alles zu zerstören
 

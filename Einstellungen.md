@@ -14,7 +14,7 @@ Verbindungsstatus, Netzsuche und die Liste der gespeicherten Netze. Ausführlich
 | --- | --- |
 | **Helligkeit** | 0 bis 100 %. Die Hintergrundbeleuchtung wird nicht wirklich gedimmt, sondern sehr schnell ein- und ausgeschaltet (Pulsweitenmodulation). Fürs Auge sieht das aus wie dimmen. |
 | **Kontrast** | 0 bis 100 %. Legt einen halbtransparenten grauen Schleier über das Bild — ein Softwaretrick, weil das Panel selbst keinen Kontrastregler hat. 100 % heißt: kein Schleier. |
-| **Standby** | Beleuchtung nach einer Weile ohne Berührung ausschalten: Aus / 30 s / 1 / 2 / 5 / 10 min. Eine Berührung weckt wieder auf. Das Programm läuft dabei normal weiter, nur das Licht ist aus. |
+| **Standby** | Beleuchtung nach einer Weile ohne Berührung ausschalten: Aus / 30 s / 1 / 2 / 5 / 10 min. Eine Berührung weckt wieder auf — und *nur* das: der Aufweck-Tipp wird nicht an den Knopf oder Schieber darunter weitergegeben, sonst würde Aufwecken am linken Rand den Netz-Sollwert verschieben. Ein Tipp im Web-Spiegel wirkt dagegen sofort auf das Bedienelement, weil man dort sieht, wohin man zielt. Das Programm läuft dabei normal weiter, nur das Licht ist aus. |
 | **Ausrichtung** | Normal oder um 180° gedreht — für Geräte, die kopfüber montiert sind. |
 
 ## Mod TCP — Geräte im Netzwerk
@@ -48,6 +48,20 @@ Für jeden der beiden Busse (A hängt an GPIO 52/51, B an GPIO 50/49):
 
 Darunter der **Selbsttest** — der prüft die eigene Hardware, ohne dass der Wechselrichter beteiligt ist. Sehr nützlich zum Eingrenzen von Verkabelungsfehlern, siehe [Modbus-RTU](Modbus-RTU#der-selbsttest).
 
+| Feld | Werte |
+| --- | --- |
+| **Bei Zählerausfall 0 W liefern für** | unbegrenzt / 30 s / 60 s / 120 s (Voreinstellung 60 s). Wie lange der emulierte Zähler nach dem Ausfall des echten Netzzählers noch mit „0 Watt" antwortet, bevor er ganz verstummt. Danach erkennt der Deye den Zählerausfall und regelt mit seinem eigenen Stromwandler weiter. Warum das die sichere Reihenfolge ist: [Modbus-RTU](Modbus-RTU#und-jetzt-der-wichtige-teil). |
+
+Ganz unten der Abschnitt **TCP-Bridge**. Damit wird das Display zum Modbus-Gateway: Programme im Netzwerk erreichen über Port 502 die Register des Deye, ohne eigenen RS485-Adapter.
+
+| Feld | Werte |
+| --- | --- |
+| **Schalter** | Brücke ein oder aus. Standard: aus. |
+| **Port** | 502 / 503 / 1502 / 5020. Standard 502. |
+| **Erreichbare Busse** | Welche der beiden Leitungen über das Netz erreichbar sind — beide gleichzeitig ist erlaubt. Nur Busse in der Rolle *Master* werden gebrückt. |
+
+Alles Weitere — Unit-ID-Zuordnung, Fehlercodes, Home-Assistant-Beispiel — steht unter [Modbus-Brücke](Modbus-Bridge).
+
 ## MQTT
 
 Broker-Adresse, Port, Zugangsdaten, Basistopic und drei Schalter (Retain, HA Discovery, Last Will). Was die Schalter bedeuten, steht unter [MQTT und Home Assistant](MQTT-und-Home-Assistant#die-drei-schalter-erklärt).
@@ -69,6 +83,51 @@ Max. Export: 21,7 kW  (35 A × 3 × 230 V × 90%)
 ```
 
 Diese Grenze bremst die Zwangsentladung, damit dein Hausanschluss nicht überlastet wird. Erklärung: [Der SLS-Schutz](Deye-Steuerung#der-sls-schutz).
+
+**Web-Zugriff** — ein Passwort für alles, was über das Netz etwas **ändert**:
+
+| geschützt | offen |
+| --- | --- |
+| Firmware- und Dateisystem-Update, Neustart, Rückfall (`/ota…`) | alle Anzeigeseiten und Messwerte (`/deye`, `/api/live`, `/api/meter`, `/api/deye/live`) |
+| Register schreiben (`/deye/write`) | Register lesen (`/deye/read`) |
+| Sollwert und Phasenmanipulation (`/api/meter/manip`) | `GET /ota` (Version, Speicher, Neustartgrund) |
+| Fernbedienung über den Web-Spiegel (`/touch`, `/key`, `/paste`) | das Spiegelbild selbst |
+| Log (`/log`) und Sicherung (`/config`) | |
+| Wirkungsgrad-Statistik zurücksetzen (`/api/deye/eff/reset`) | |
+
+Leeres Feld = kein Schutz, genau wie vor dieser Funktion. Gesetzt wird das Passwort **nur hier am Gerät** — vor dem Display zu stehen ist der einzige Nachweis, den das Netzwerk nicht fälschen kann. Der Haken auf der Tastatur speichert.
+
+Im Browser fragt danach ein normales Anmeldefenster (der Benutzername ist beliebig, es zählt nur das Passwort), auf der Kommandozeile:
+
+```bash
+curl -u :meinPasswort -X POST --data-binary @build/deye_display.bin http://<ip>/ota
+```
+
+> [!WARNING]
+> Das ist HTTP-Basic ohne Verschlüsselung: es hält einen Irrtum oder einen neugierigen Mitbewohner ab, nicht jemanden, der den Netzverkehr mitliest. Von außen erreichbar sollte das Gerät nur über den [VPN-Tunnel](Zeit-und-VPN) sein. Zwei Wege bleiben ohnehin ungeschützt, weil ihr Protokoll kein Passwort kennt: die **Modbus-Brücke auf Port 502** und **MQTT-Kommandos** — wer den Broker erreicht, kann den Akku umschalten.
+
+**Notfall-WLAN (Passwort)** — das Netz, das aufgeht, wenn kein bekanntes WLAN erreichbar ist. Bis hierhin gab es dafür nur die Konstante im Quelltext (`deyedisplay`), die damit auf jedem Gerät gleich und öffentlich bekannt war; die Funktion zum Ändern existierte, hatte aber keinen Aufrufer. Jetzt steht das Feld hier, und die Zeile darunter sagt, woran man ist:
+
+| Anzeige | Bedeutung |
+| --- | --- |
+| „Standardwert aus dem Quelltext — steht öffentlich" | noch nie geändert |
+| „unter 8 Zeichen — das Notfall-WLAN wäre OFFEN" | WPA2 kennt keinen kürzeren Schlüssel, das Gerät macht daraus ein offenes Netz |
+| „eigenes Passwort gesetzt" | in Ordnung |
+
+Wirksam wird es, wenn das Notfall-WLAN das nächste Mal aufgeht — ein laufender Zugangspunkt wird nicht mitten im Betrieb umgestellt.
+
+**Einstellungen sichern** — `GET /config` liefert alles, was du je eingestellt hast, als eine JSON-Datei: WLAN-Netze samt Passwörtern, MQTT-Zugang, Geräteliste, Zähler-Einstellungen und den **privaten WireGuard-Schlüssel**. Genau der ist der Grund für diese Funktion: er steht nirgendwo sonst, und ein gelöschtes NVS bedeutet, den Tunnel auf beiden Seiten neu einzurichten.
+
+```bash
+curl -u :meinPasswort http://<ip>/config -o deye-display-config.json     # sichern
+curl -u :meinPasswort -X POST --data-binary @deye-display-config.json      http://<ip>/config                                                  # zurueckspielen
+curl -u :meinPasswort -X POST http://<ip>/ota/reboot                     # wirksam werden
+```
+
+Die Datei enthält Passwörter im Klartext — entsprechend aufbewahren. Zurückgespielt wird nur, was auch hineingehört: eine Datei ohne `"device": "deye-display"` wird abgelehnt, und ein Datenblock mit unerwarteter Länge (etwa aus einer neueren Firmware) wird übersprungen statt halb angewendet. Die Antwort sagt, wie viele Felder übernommen und wie viele übersprungen wurden.
+
+> [!CAUTION]
+> Eine Sicherung eines **anderen** Displays einzuspielen überschreibt auch die WLAN-Liste — danach hängt das Gerät möglicherweise in einem Netz, in dem du es nicht erreichst. Das Notfall-WLAN und der Bildschirm bleiben der Rückweg.
 
 ---
 

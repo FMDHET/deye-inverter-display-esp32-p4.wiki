@@ -15,6 +15,7 @@
 
 * [Modbus-TCP](Modbus-TCP)
 * [Modbus-RTU](Modbus-RTU)
+* [Modbus-Brücke](Modbus-Bridge)
 * [Architektur](Architektur)
 
 **Benutzen**
@@ -28,6 +29,7 @@
 **Wenn es klemmt**
 
 * [Fehlersuche](Fehlersuche)
+* [Code-Review 09/2026](Code-Review-2026-09) — offene Funde
 
 ---
 
